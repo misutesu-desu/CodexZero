@@ -23,7 +23,6 @@ Quit any previous CodexZero instance from the system tray before launching the n
 Open **Settings > CodexZero** or press **Ctrl+Alt+Shift+Z**. The usage panel starts hidden.
 
 - **Usage** shows context use, cache hits, estimated cost and recent tool activity. Turn totals already include tool context.
-- **AutoCompact** uses the core default until you choose a percentage. The core checks active context at the end of a turn. At 73%, a 1,000,000-token effective window gives a 730,000-token threshold. Other core limits can trigger compaction earlier. To apply a change to an open chat, quit from the tray, restart and resume that chat.
 - **Smart AutoCompact** adds a checklist to local summaries. Server-managed summaries may ignore it.
 - **Smart Cache** limits background refresh for chats where you enabled it. Keeping a chat warm can consume tokens.
 - **Project notes** can be included in standard chats for the selected folder. **Backups** save tracked Git working files before supported turns. Export a checkpoint to a new directory and copy back the files you choose. Untracked files are excluded.
