@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { locateTargets, openAsar } from "./asar-patch.mjs";
+import { locateTargets, openDesktopAsar } from "./asar-patch.mjs";
 import { matchShape, replaceShape } from "./thread-visibility-patch.mjs";
 
 export const SIDEBAR_IDENTITY_MAIN_TARGET='feature:"thread_title"';
@@ -53,7 +53,7 @@ export function patchIdentityMain(source){
 
 const patches=[[SIDEBAR_IDENTITY_MAIN_TARGET,patchIdentityMain],[SIDEBAR_IDENTITY_PROJECTS_TARGET,patchIdentityProjects],[SIDEBAR_IDENTITY_THREADS_TARGET,patchIdentityThreads],[SIDEBAR_IDENTITY_PROJECT_EDITOR_TARGET,patchIdentityProjectEditor]];
 export async function sidebarIdentityReplacements(archivePath,replacements=new Map()){
-  const archive=await openAsar(archivePath);
+  const archive=await openDesktopAsar(archivePath);
   try{
     const located=await locateTargets(archive,patches.map(([target])=>target));
     for(const [target,patch] of patches){const name=located.get(target);replacements.set(name,Buffer.from(patch((replacements.get(name)??await archive.read(name)).toString())));}

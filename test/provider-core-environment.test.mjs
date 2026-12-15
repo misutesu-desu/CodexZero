@@ -7,6 +7,8 @@ test("packaged desktop core isolates only its database while retaining shared se
   const environment = { CODEX_HOME: "shared-home", CODEX_ZERO_HOME: "zero-home", CODEX_SQLITE_HOME: "stock-index", EXISTING: "value" };
   const selected = providerCoreEnvironment("codex-zero-core.exe", { environment });
   assert.equal(selected.CODEX_SQLITE_HOME, path.join("zero-home", "desktop-sqlite"));
+  assert.equal(selected.CODEX_ZERO_ARTIFACT_DIR, path.join("zero-home", "artifacts"));
+  assert.equal(selected.CODEX_ZERO_TELEMETRY_FILE, path.join("zero-home", "telemetry.jsonl"));
   assert.equal(selected.CODEX_HOME, "shared-home");
   assert.equal(selected.EXISTING, "value");
   assert.equal(environment.CODEX_SQLITE_HOME, "stock-index");

@@ -4,8 +4,8 @@ import path from "node:path";
 import test from "node:test";
 
 const root = path.resolve(import.meta.dirname, "..");
-const upstreamTag = "rust-v0.167.0";
-const upstreamVersion = "0.167.0";
+const upstreamTag = "rust-v0.177.4";
+const upstreamVersion = "0.177.4";
 const patchName = `codex-${upstreamTag}.patch`;
 
 test("all active build paths use the verified upstream release", async () => {
@@ -14,7 +14,7 @@ test("all active build paths use the verified upstream release", async () => {
   );
 
   assert.equal(compatibility.core.upstreamTag, upstreamTag);
-  assert.equal(compatibility.core.upstreamCommit, "086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a");
+  assert.equal(compatibility.core.upstreamCommit, "50c90d2e9294930c2a5ee77eb106498f1e2a096e");
 
   const requiredPins = new Map([
     ["CONTRIBUTING.md", [upstreamTag, patchName]],
@@ -22,11 +22,11 @@ test("all active build paths use the verified upstream release", async () => {
     ["docs/compatibility.md", [upstreamTag]],
     [
       ".github/workflows/ci.yml",
-      [upstreamTag, patchName, "1.95.0", "--locked"]
+      [upstreamTag, patchName, "1.99.1", "--locked"]
     ],
     [
       ".github/workflows/release.yml",
-      [upstreamTag, patchName, "1.95.0", "--locked"]
+      [upstreamTag, patchName, "1.99.1", "--locked"]
     ],
     ["scripts/install.ps1", [`codex-${upstreamVersion}`]]
   ]);

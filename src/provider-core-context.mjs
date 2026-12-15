@@ -115,6 +115,8 @@ export function patchProviderContextBytes(source, options = {}) {
 
 export async function prepareProviderContextCore(source, options = {}) {
   const bytes = await fs.readFile(source);
+  // The official 26.1212 runtime can run the stock interface without a context override.
+  if (hash(bytes) === "936f05bae8f0ec31aa43ca681b6fa026ee1a5ed89feff92b106a7b91a1650dee") return source;
   const patched = patchProviderContextBytes(bytes, options);
   const destination = path.join(path.dirname(source), "codex-provider-context.exe");
   // Never patch in place, and never overwrite an unrecognized existing binary.

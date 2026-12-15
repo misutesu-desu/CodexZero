@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { createHash } from "node:crypto";
 
 export async function openAsar(file) {
@@ -26,9 +27,29 @@ export async function openAsar(file) {
   };
 }
 
+export async function openDesktopAsar(file) {
+  const main = await openAsar(file);
+  if (main.entry("webview/assets") || path.basename(file) !== "app.asar") return main;
+  let renderer;
+  try {
+    renderer = await openAsar(path.join(path.dirname(file), "webview.asar"));
+    if (!renderer.entry("webview/assets")) throw new Error("Missing webview/assets in webview.asar");
+    const owner = name => name.split("/")[0] === "webview" ? renderer : main;
+    return {
+      header: { files: { ...main.header.files, webview: renderer.entry("webview") } },
+      entry: name => owner(name).entry(name),
+      read: name => owner(name).read(name),
+      close: () => Promise.all([main.close(), renderer.close()])
+    };
+  } catch (error) {
+    await Promise.all([main.close(), renderer?.close()]);
+    throw error;
+  }
+}
+
 // The desktop is built from thousands of content-hashed chunks, so patches
 // name the code they change by a literal that occurs in exactly one script.
-export async function locateTargets(archive, markers, roots = [".vite/build", "webview/assets"]) {
+export async function findTargets(archive, markers, roots = [".vite/build", "webview/assets"]) {
   const wanted = [...new Set(markers)];
   const found = new Map(wanted.map(marker => [marker, []]));
   const scripts = [];
@@ -47,6 +68,11 @@ export async function locateTargets(archive, markers, roots = [".vite/build", "w
     const text = (await archive.read(name)).toString("latin1");
     for (const marker of wanted) if (text.includes(marker)) found.get(marker).push(name);
   }
+  return found;
+}
+
+export async function locateTargets(archive, markers, roots) {
+  const found = await findTargets(archive, markers, roots);
   const result = new Map();
   for (const [marker, names] of found) {
     if (names.length !== 1) throw new Error(`This Codex version needs an updated patch target (${names.length} files contain ${JSON.stringify(marker.slice(0, 60))})`);

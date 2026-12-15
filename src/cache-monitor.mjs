@@ -3,6 +3,7 @@ import path from "node:path";
 import { CacheRolloutReader, KEEP_WARM_MESSAGE, shouldKeepWarm } from "./cache-accounting.mjs";
 import { atomicJson, cacheDirectory, readCacheSettings, readJson, validateThreadId } from "./cache-service.mjs";
 import { readProviderPricing } from "./provider-pricing.mjs";
+import { readPreferences } from "./desktop-indicators.mjs";
 
 export { CacheRolloutReader } from "./cache-accounting.mjs";
 const ERROR_RETRY_MS = 30_000;
@@ -54,6 +55,13 @@ export class CacheMonitor {
     const id = p?.threadId ?? p?.thread?.id;
     const entry = this.threads.get(id);
     if (!entry) return;
+    if (message.method === "thread/tokenUsage/updated") {
+      const used = p.tokenUsage?.last?.totalTokens, limit = p.tokenUsage?.modelContextWindow;
+      if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(limit) && limit > 0) {
+        entry.context = { used, limit };
+      }
+    }
+    if (message.method === "thread/compacted") entry.context = null;
     if (message.method === "turn/started") {
       entry.active = true;
       if (p.turn?.id) {
@@ -102,6 +110,7 @@ export class CacheMonitor {
   async observe() {
     try {
       const settings = await readCacheSettings(this.home);
+      const { options } = await readPreferences(this.home);
       const providerPrices = await readProviderPricing(this.home);
       for (const [id, entry] of this.threads) {
         if (this.closed) break;
@@ -111,13 +120,18 @@ export class CacheMonitor {
           entry.reader.providerPrices = providerPrices;
           entry.reader.turnHints = await readJson(path.join(cacheDirectory(this.home), `${id}.turns.json`), {});
           const raw = await entry.reader.read();
-          const snapshot = { ...raw, model: entry.model ?? raw.model, active: entry.active,
+          const snapshot = { ...raw, context: entry.context, model: entry.model ?? raw.model, active: entry.active,
             lastUserAt: Math.max(raw.lastUserAt || 0, entry.lastUserAt || 0),
             lastAttemptAt: entry.lastAttemptAt, error: entry.error ?? null };
           if (snapshot.model !== raw.model || entry.provider !== "openai") snapshot.invalidated = true;
           if (entry.rerouted) { snapshot.invalidated = true; snapshot.cost = { ...raw.cost, partial: true }; }
           if (raw.requests > 0 && raw.pricedRequests === 0) snapshot.cost = { usd: null, uncachedUsd: null, partial: true };
-          await atomicJson(path.join(cacheDirectory(this.home), `${id}.json`), snapshot);
+          const signature = options?.performance ? JSON.stringify(snapshot) : null;
+          if (!signature || signature !== entry.signature) {
+            await atomicJson(path.join(cacheDirectory(this.home), `${id}.json`), snapshot);
+            entry.signature = signature;
+          }
+          if (options?.smartCache && !snapshot.lastReadTokens) continue;
           if (entry.loaded && entry.provider === "openai" && !this.isBusy(id) && shouldKeepWarm(snapshot, settings, this.now())) {
             await this.enqueue(id, async () => {
               // Recheck after queueing and after I/O. Never turn a refresh into steering.
@@ -147,6 +161,7 @@ export class CacheMonitor {
                 const attemptFile = path.join(cacheDirectory(this.home), `${id}.refresh.json`);
                 const lastAttempt = await readJson(attemptFile, null);
                 if (lastAttempt?.at && this.now() - lastAttempt.at < 60_000) return;
+                if (options?.smartCache && lastAttempt?.at >= snapshot.lastUserAt) return;
                 entry.lastAttemptAt = this.now();
                 await atomicJson(attemptFile, { at: entry.lastAttemptAt });
                 // One-off tier overrides from a user turn are not inherited.

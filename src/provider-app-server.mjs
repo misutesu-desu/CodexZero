@@ -3,18 +3,26 @@ import { createInterface } from "node:readline";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { codexZeroHome } from "./paths.mjs";
+import { artifactRoot, codexZeroHome, telemetryPath } from "./paths.mjs";
 import { readProviders } from "./provider-store.mjs";
 import { startProviderBridge } from "./provider-bridge.mjs";
-import { PROVIDER_ID, providerModel, findProvider, selectedModel, customThreadParams, customTurnParams } from "./provider-router.mjs";
+import { PROVIDER_ID, requireSameProvider, providerModel, findProvider, selectedModel, customThreadParams, customTurnParams } from "./provider-router.mjs";
 import { CacheMonitor } from "./cache-monitor.mjs";
 import { discovery, rtkEnvironment } from "./provider-rtk.mjs";
 import { isPackagedPatchedCore } from "./core-updates.mjs";
 import { prepareDesktopState } from "./desktop-state-migration.mjs";
+import { readPreferences, threadPreferences } from "./desktop-indicators.mjs";
+import { checkpoint, projectRoot, projectSettings } from "./project-tools.mjs";
 
 export function providerCoreEnvironment(core, { home, environment = process.env } = {}) {
   if (!isPackagedPatchedCore(core)) return environment;
-  return { ...environment, CODEX_SQLITE_HOME: path.join(home ?? codexZeroHome(environment), "desktop-sqlite") };
+  const scoped = { ...environment, CODEX_ZERO_HOME: home ?? codexZeroHome(environment) };
+  return {
+    ...scoped,
+    CODEX_SQLITE_HOME: path.join(scoped.CODEX_ZERO_HOME, "desktop-sqlite"),
+    CODEX_ZERO_ARTIFACT_DIR: artifactRoot(scoped),
+    CODEX_ZERO_TELEMETRY_FILE: telemetryPath(scoped),
+  };
 }
 
 /** A transparent JSON RPC shim. Ordinary models never pass through the HTTP bridge. */
@@ -24,6 +32,9 @@ export async function runProviderAppServer({ core, args, home, input = process.s
   if (isPackagedPatchedCore(core)) {
     await fs.mkdir(environment.CODEX_SQLITE_HOME, { recursive: true });
     await prepareDesktopState(core, environment);
+    const features = ["compact_exec_output", "lossless_terminal_codec", "command_aware_projection",
+      "exact_duplicate_results", "event_driven_wait"];
+    args = [...features.flatMap(feature => ["-c", "features.codex_zero_" + feature + "=true"]), ...args];
   }
   environment = rtkEnvironment(environment, discovery({ environment }));
   const providerConfig = customThreadParams({}, { id: "unused" }, bridge.baseUrl, bridge.token).config[`model_providers.${PROVIDER_ID}`];
@@ -37,8 +48,6 @@ export async function runProviderAppServer({ core, args, home, input = process.s
   const pending = new Map();
   const threads = new Map();
   const active = new Set();
-  const closing = new Map();
-  const switching = new Set();
   const queues = new Map();
   const userPending = new Map();
   let sequence = 0;
@@ -57,14 +66,13 @@ export async function runProviderAppServer({ core, args, home, input = process.s
     return queued;
   };
   const cache = new CacheMonitor({ home, rpc, enqueue,
-    isBusy: id => active.has(id) || switching.has(id) || (userPending.get(id) || 0) > 0 });
+    isBusy: id => active.has(id) || (userPending.get(id) || 0) > 0 });
   cache.start();
   function remember(result, params = {}) {
     cache.remember(result);
     if (result?.thread?.id && result.modelProvider) {
       const previous = threads.get(result.thread.id);
       threads.set(result.thread.id, { ...previous, ...params, model: result.model,
-        normalConfig: result.modelProvider === PROVIDER_ID ? previous?.normalConfig : params.config,
         modelProvider: result.modelProvider, cwd: result.cwd,
         approvalPolicy: result.approvalPolicy, sandboxPolicy: result.sandbox ?? result.sandboxPolicy,
         runtimeWorkspaceRoots: result.runtimeWorkspaceRoots,
@@ -86,52 +94,12 @@ export async function runProviderAppServer({ core, args, home, input = process.s
     const threadId = message.params?.threadId ?? message.params?.thread?.id;
     if (message.method === "turn/started") active.add(threadId);
     if (message.method === "turn/completed") active.delete(threadId);
-    if (message.method === "thread/closed") {
-      closing.get(threadId)?.();
-      if (switching.has(threadId)) return;
+    if (message.method === "thread/closed") threads.delete(threadId);
+    if (message.method === "thread/compacted" && threads.has(threadId)) {
+      threads.get(threadId).projectContext = null;
     }
-    if (switching.has(threadId) && message.method === "thread/started") return;
     emit(message);
   });
-
-  async function switchProvider(threadId, model, provider) {
-    const previous = threads.get(threadId);
-    if (!previous) throw new Error("Reopen this task before changing its provider");
-    const desired = provider ? PROVIDER_ID : "openai";
-    if (previous.modelProvider === desired && (!provider || previous.model === model)) return;
-    if (active.has(threadId)) throw new Error("Wait for the current response before changing providers");
-    switching.add(threadId);
-    let timer;
-    try {
-      const closed = new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("The task is still open. Reopen it before changing providers.")), 15000);
-        closing.set(threadId, resolve);
-      });
-      // Attach a rejection handler immediately while unsubscribe is in flight.
-      closed.catch(() => {});
-      await rpc("thread/unsubscribe", { threadId });
-      let params = { threadId, model, modelProvider: desired, cwd: previous.cwd,
-        config: previous.normalConfig,
-        approvalPolicy: previous.approvalPolicy, runtimeWorkspaceRoots: previous.runtimeWorkspaceRoots,
-        ...(previous.permissions ? { permissions: previous.permissions } :
-          { sandbox: ({ readOnly: "read-only", workspaceWrite: "workspace-write", dangerFullAccess: "danger-full-access" })[previous.sandboxPolicy?.type] ?? previous.sandbox }),
-        baseInstructions: previous.baseInstructions,
-        developerInstructions: previous.developerInstructions,
-        excludeTurns: true };
-      if (provider) params = customThreadParams(params, provider, bridge.baseUrl, bridge.token);
-      let resumed;
-      try { resumed = await rpc("thread/resume", params); }
-      catch (failure) {
-        if (!failure.message.includes("is closing")) throw failure;
-        await closed;
-        resumed = await rpc("thread/resume", params);
-      }
-      if (resumed.modelProvider !== desired) throw new Error("Codex could not change the provider. Reopen this task.");
-      remember(resumed, params);
-    } finally {
-      clearTimeout(timer); closing.delete(threadId); switching.delete(threadId);
-    }
-  }
 
   async function request(message) {
     if (message.id == null || !message.method) { send(message); return; }
@@ -173,15 +141,18 @@ export async function runProviderAppServer({ core, args, home, input = process.s
         emit({ id: message.id, result }); return;
       }
       if (["thread/start", "thread/resume", "thread/fork"].includes(message.method)) {
-        const provider = findProvider(await readProviders(home), params.model);
+        let model = params.model;
+        if (message.method !== "thread/start") {
+          const saved = params.threadId
+            ? await rpc("thread/read", { threadId: params.threadId, includeTurns: false })
+            : null;
+          model ??= saved?.thread?.model;
+          requireSameProvider(saved?.thread, model, params.modelProvider, params);
+        }
+        const provider = findProvider(await readProviders(home), model);
         let routed = provider ? customThreadParams(params, provider, bridge.baseUrl, bridge.token) : params;
-        if (!params.model && params.threadId && ["thread/resume", "thread/fork"].includes(message.method)) {
-          const saved = await rpc("thread/read", { threadId: params.threadId, includeTurns: false });
-          if (saved.thread?.modelProvider === PROVIDER_ID) {
-            const restored = findProvider(await readProviders(home), saved.thread.model);
-            if (!restored) throw new Error("Select a custom model to resume this task");
-            routed = customThreadParams(params, restored, bridge.baseUrl, bridge.token);
-          }
+        if (!params.ephemeral && isPackagedPatchedCore(core)) {
+          routed = threadPreferences(routed, await readPreferences(environment.CODEX_ZERO_HOME), provider);
         }
         if (params.ephemeral) routed = { ...routed, config: { ...routed.config, "mcp_servers.codexzero_appearance": { enabled: false, command: "" } } };
         const result = await rpc(message.method, routed);
@@ -193,10 +164,14 @@ export async function runProviderAppServer({ core, args, home, input = process.s
         cache.userActivity(params.threadId);
         const state = threads.get(params.threadId);
         const model = selectedModel(params) ?? state?.model;
+        requireSameProvider(state, model, params.modelProvider);
         cache.select(params.threadId, params, model);
         const provider = findProvider(await readProviders(home), model);
+        const root = !state?.ephemeral && state?.cwd && isPackagedPatchedCore(core)
+          ? await projectRoot(params.cwd || state.cwd).catch(() => null) : null;
+        const project = root ? await projectSettings(root, environment.CODEX_ZERO_HOME) : null;
+        if (project?.backups) await checkpoint(root, environment.CODEX_ZERO_HOME);
         if (provider || state?.modelProvider === PROVIDER_ID) {
-          await switchProvider(params.threadId, model, provider);
           let routed = provider ? customTurnParams(params, provider) : params;
           if (state?.sandboxPolicy && !routed.sandboxPolicy && !routed.permissions) {
             routed = { ...routed, sandboxPolicy: state.sandboxPolicy };
@@ -206,8 +181,23 @@ export async function runProviderAppServer({ core, args, home, input = process.s
           if (updated) updated.model = model;
           emit({ id: message.id, result }); return;
         }
-        const result = await rpc(message.method, params);
-        if (state) state.model = model;
+        let turn = params;
+        let projectContext;
+        if (state?.modelProvider === "openai" && project && Array.isArray(params.input)) {
+          const context = [];
+          if (project.memory && project.notes.trim()) context.push("Project notes\n" + project.notes.trim());
+          if (project.delta) {
+            const helper = path.resolve(import.meta.dirname, "../codex-zero.cmd");
+            context.push("For repeated text file reads from the project root use " + JSON.stringify(helper) +
+              " delta <file>. Output is full text or a replacement hunk against your last read. Use --full if unsure, after compaction or before edits. Use ordinary reads if unavailable.");
+          }
+          projectContext = context.join("\n");
+          if (projectContext && state.projectContext !== projectContext) {
+            turn = { ...params, input: [{ type: "text", text: projectContext, text_elements: [] }, ...params.input] };
+          }
+        }
+        const result = await rpc(message.method, turn);
+        if (state) { state.model = model; state.projectContext = projectContext; }
         emit({ id: message.id, result }); return;
       }
       if (message.method === "turn/steer") cache.userActivity(params.threadId);

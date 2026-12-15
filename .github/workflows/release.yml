@@ -46,7 +46,7 @@ jobs:
         with:
           path: codex-zero
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1.99.1
         if: inputs.reuse_core_release == ''
       - uses: taiki-e/install-action@just
         if: inputs.reuse_core_release == ''
@@ -109,9 +109,10 @@ jobs:
         if: inputs.reuse_core_release == ''
         shell: bash
         run: |
-          git -c core.autocrlf=false clone --depth 1 --branch rust-v0.167.0 \
+          git -c core.autocrlf=false clone --depth 1 --branch rust-v0.177.4 \
             https://github.com/openai/codex.git upstream
-          git -C upstream apply ../codex-zero/patches/codex-rust-v0.167.0.patch
+          test "$(git -C upstream rev-parse HEAD)" = "50c90d2e9294930c2a5ee77eb106498f1e2a096e"
+          git -C upstream apply ../codex-zero/patches/codex-rust-v0.177.4.patch
       - name: Build patched core
         if: inputs.reuse_core_release == ''
         shell: bash
@@ -132,15 +133,15 @@ jobs:
         shell: bash
         run: |
           case '${{ matrix.asset }}' in
-            windows-x64) target=x86_64-pc-windows-msvc; suffix=.exe; expected=b513449bfab1d179b00ccf8eb523f50a1b6770071b6aa25cdcf06f752a7931a6 ;;
-            macos-x64) target=x86_64-apple-darwin; suffix=; expected=612d0dc2c7316fbf05ee922796f4d740a285b76a55d4c78e1b946ba621bdcc91 ;;
-            macos-arm64) target=aarch64-apple-darwin; suffix=; expected=876a3e263348ef0edaeae5cf5bc52a5c121141cefd15157ab0eeca305f3eb563 ;;
-            linux-x64) target=x86_64-unknown-linux-musl; suffix=; expected=b5074d5dd64643b2c073927e494a588eff31c1f5a27f12c1e2c45f9a6cf07dd4 ;;
+            windows-x64) target=x86_64-pc-windows-msvc; suffix=.exe; expected=cf6572df20ee8aa2a9b91138c5e4147324f0151451fa25207f0ff2273311489b ;;
+            macos-x64) target=x86_64-apple-darwin; suffix=; expected=b89473fb2ca1f902704ceb283bc0641c476c13ad7d67ed6e6106c2680196b9ab ;;
+            macos-arm64) target=aarch64-apple-darwin; suffix=; expected=f9ee10240197b97e6a09ba7f6d02a0d4eb55aec8b56850837b20aeefbf019795 ;;
+            linux-x64) target=x86_64-unknown-linux-musl; suffix=; expected=cef25d7c09536ee5cf7584e8fb0ace45c8ea589079919c6fcdc1dcca9a8190ae ;;
             *) exit 1 ;;
           esac
           archive="codex-code-mode-host-$target$suffix.tar.gz"
           mkdir official-host
-          curl -fL --retry 3 "https://github.com/openai/codex/releases/download/rust-v0.167.0/$archive" -o "official-host/$archive"
+          curl -fL --retry 3 "https://github.com/openai/codex/releases/download/rust-v0.177.4/$archive" -o "official-host/$archive"
           if command -v sha256sum >/dev/null 2>&1; then
             actual="$(sha256sum "official-host/$archive" | awk '{print $1}')"
           else
@@ -181,6 +182,8 @@ jobs:
             cp "$NODE_SOURCE" "package/runtime/$NODE_NAME"
           fi
           cp -R codex-zero/bin codex-zero/src codex-zero/config codex-zero/prompts codex-zero/scripts package/
+          mkdir -p package/patches
+          cp codex-zero/patches/codex-rust-v0.177.4.patch package/patches/
           mkdir -p package/assets
           cp codex-zero/assets/provider-settings.html codex-zero/assets/native-provider-* codex-zero/assets/native-sidebar-* codex-zero/assets/native-notification-routing.cjs codex-zero/assets/native-cache-ui.mjs codex-zero/assets/model-pricing.mjs codex-zero/assets/sidebar-performance.mjs codex-zero/assets/transcript-retention.mjs codex-zero/assets/codexzero.* package/assets/
           cp codex-zero/package.json codex-zero/README.md codex-zero/LICENSE package/
@@ -391,13 +394,9 @@ jobs:
           name: CodexZero ${{ inputs.version }}
           target_commitish: ${{ github.sha }}
           body: |
-            * Updated to the newest Codex app, 26.1103, and Codex core 0.167.0.
-            * Still coding only. The new Codex app includes many more ChatGPT features, and CodexZero keeps them off.
-            * New switches in Settings → Configuration → Optional features: Work mode, ChatGPT chats and Dots. All off by default.
-            * The pricing page, visualization sandbox and ChatGPT reply renderer that the official app opens in the background don't load.
-            * Sites and the ChatGPT file library are gone from the navigation rail.
-            * Analytics are off in the core too, not just the app.
-            * Fixed empty duplicate projects that could appear when two copies of the app ran at the same time.
+            * Windows uses the official 26.1212 interface by default. Open Show indicators.cmd for cache and cost estimates.
+            * The optimized CLI targets Codex 0.177.4.
+            * Start a new chat to change providers without forwarding previous messages.
 
             Windows, macOS and Linux x64 packages are below. [Install instructions](https://github.com/Retro2512/CodexZero#install).
           files: artifacts/*

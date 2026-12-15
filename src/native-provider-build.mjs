@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { openAsar, rewriteAsar, locateTargets, updateEmbeddedAsarIntegrity } from "./asar-patch.mjs";
+import { openAsar, openDesktopAsar, rewriteAsar, findTargets, updateEmbeddedAsarIntegrity } from "./asar-patch.mjs";
 import { codexZeroHome } from "./paths.mjs";
 import { sidebarIdentityReplacements } from "./sidebar-identity-patch.mjs";
 import { SIDEBAR_ITEM_INDEX_TARGET, SIDEBAR_RENDERER_TARGET, patchSidebarItemIndex, patchSidebarRenderer } from "./sidebar-performance.mjs";
@@ -58,25 +58,56 @@ export async function prepareNativeProviderDesktop(installedDesktop, { home = co
   return result;
 }
 
-export async function buildNativeProviderApp(installedDesktop, outputRoot) {
+export async function buildNativeProviderApp(installedDesktop, outputRoot, { enhanced = false, indicators = false } = {}) {
   const installedRoot = path.dirname(installedDesktop);
+  const appRoot = path.join(outputRoot, "desktop");
+  if (!enhanced) {
+    await fs.cp(installedRoot, appRoot, { recursive: true, force: false, errorOnExist: true,
+      filter: file => !indicators || file !== path.join(installedRoot, "resources", "app.asar") });
+    const executable = path.join(appRoot, path.basename(installedDesktop));
+    if (indicators) {
+      const original = path.join(installedRoot, "resources", "app.asar");
+      const destination = path.join(appRoot, "resources", "app.asar");
+      const assets = path.resolve(import.meta.dirname, "../assets");
+      const archive = await openAsar(original);
+      const changes = new Map();
+      try {
+        const main = ".vite/build/early-bootstrap.js";
+        const preload = ".vite/build/preload.js";
+        changes.set(main, Buffer.concat([Buffer.from('require("./indicators-main.cjs");\n'), await archive.read(main)]));
+        changes.set(".vite/build/indicators-main.cjs", await fs.readFile(path.join(assets, "indicators-main.cjs")));
+        changes.set(preload, Buffer.concat([await archive.read(preload), Buffer.from("\n"), await fs.readFile(path.join(assets, "indicators-preload.cjs"))]));
+      } finally { await archive.close(); }
+      await rewriteAsar(original, destination, changes);
+      await verifyAppArchive(destination, changes);
+      await updateEmbeddedAsarIntegrity(executable, original, destination);
+    }
+    return executable;
+  }
   const archivePath = path.join(installedRoot, "resources", "app.asar");
   const replacements = await nativeAppReplacements(archivePath, { platform: "win32" });
-  const appRoot = path.join(outputRoot, "desktop");
+  const source = await openAsar(archivePath);
+  const split = !source.entry("webview/assets");
+  await source.close();
+  const rendererPath = path.join(installedRoot, "resources", "webview.asar");
   // Build a separate app copy. Never patch the installed application or executable.
   await fs.cp(installedRoot, appRoot, {
     recursive: true, force: false, errorOnExist: true,
-    filter: source => source !== archivePath
+    filter: file => file !== archivePath && (!split || file !== rendererPath)
   });
   await patchCopiedBrowserService(appRoot);
   await patchCopiedBrowserContinuation(appRoot);
   // The lean desktop is verified against the pinned Windows package.
   if (process.platform === "win32") await pruneCopiedDesktop(appRoot);
-  const patchedArchive = path.join(appRoot, "resources", "app.asar");
-  await rewriteAsar(archivePath, patchedArchive, replacements);
-  await verifyAppArchive(patchedArchive, replacements);
   const executable = path.join(appRoot, path.basename(installedDesktop));
-  await updateEmbeddedAsarIntegrity(executable, archivePath, patchedArchive);
+  for (const original of split ? [archivePath, rendererPath] : [archivePath]) {
+    const patchedArchive = path.join(appRoot, "resources", path.basename(original));
+    const changes = split ? new Map([...replacements].filter(([name]) =>
+      name.startsWith("webview/") === (original === rendererPath))) : replacements;
+    await rewriteAsar(original, patchedArchive, changes);
+    await verifyAppArchive(patchedArchive, changes);
+    await updateEmbeddedAsarIntegrity(executable, original, patchedArchive);
+  }
   return executable;
 }
 
@@ -86,11 +117,12 @@ export async function buildNativeProviderApp(installedDesktop, outputRoot) {
 // half patching.
 export async function nativeAppReplacements(archivePath, { platform = process.platform } = {}) {
   const lean = platform === "win32";
-  const archive = await openAsar(archivePath);
+  const archive = await openDesktopAsar(archivePath);
   const assets = path.resolve(import.meta.dirname, "..", "assets");
-  const replacements = lean ? await leanChunkReplacements(archive) : new Map();
+  let replacements;
   const read = async name => (replacements.get(name) ?? await archive.read(name)).toString("utf8");
   try {
+    replacements = lean ? await leanChunkReplacements(archive) : new Map();
     const patches = [
       [SETTINGS_PAGE_TARGET, patchSettingsPage],
       [CACHE_INDICATOR_TARGET, patchCacheIndicator],
@@ -108,11 +140,21 @@ export async function nativeAppReplacements(archivePath, { platform = process.pl
       ...(platform === "win32" ? [[NOTIFICATION_BOOTSTRAP_TARGET, patchNotificationBootstrap], [NOTIFICATION_MAIN_TARGET, patchNotificationMain]] : []),
       ...(lean ? LEAN_FILE_PATCHES : []),
     ];
-    const located = await locateTargets(archive, patches.map(([target]) => target));
+    const found = await findTargets(archive, patches.map(([target]) => target));
+    const failures = [];
     for (const [target, patch] of patches) {
-      const name = located.get(target);
-      replacements.set(name, Buffer.from(patch(await read(name))));
+      const names = found.get(target);
+      if (names.length !== 1) {
+        failures.push(patch.name + ": " + names.length + " matching files");
+        continue;
+      }
+      try {
+        replacements.set(names[0], Buffer.from(patch(await read(names[0]))));
+      } catch (error) {
+        failures.push(patch.name + ": " + error.message);
+      }
     }
+    if (failures.length) throw new Error("Desktop patch incompatibilities:\n" + failures.join("\n"));
     for (const [name, file] of [
       ["webview/assets/codexzero-provider-settings.js", "native-provider-settings.mjs"],
       ["webview/assets/codexzero-cache-ui.js", "native-cache-ui.mjs"],

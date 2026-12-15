@@ -33,6 +33,7 @@ const MODE_ALIASES = new Map([
 export async function main(args) {
   const [command = "help", ...rest] = args;
   if (command === "savings") return savings(rest);
+  if (command === "cache") return cacheSettings(rest);
   if (command === "monitor") return monitor(rest);
   if (command === "mode") return promptMode(rest);
   if (command === "doctor") return doctor();
@@ -48,6 +49,21 @@ export async function main(args) {
     return;
   }
   throw new Error(`Unknown command "${command}". Run codex-zero help.`);
+}
+
+async function cacheSettings(args) {
+  const { readCacheSettings, saveCacheSettings } = await import("./cache-service.mjs");
+  const { enabled, minutes } = await readCacheSettings();
+  const [action = "status", duration] = args;
+  if (!["on", "off", "status"].includes(action) || args.length > (action === "on" ? 2 : 1)) {
+    throw new Error("Use codex-zero cache status, on [minutes], or off");
+  }
+  const selected = action === "status" ? { enabled, minutes } : await saveCacheSettings({
+    enabled: action === "on", minutes: duration === undefined ? minutes : Number(duration)
+  });
+  console.log(selected.enabled
+    ? `Keep warm is on for ${selected.minutes} minutes after activity. Refresh requests use tokens.`
+    : "Keep warm is off.");
 }
 
 async function savings(args) {
@@ -291,13 +307,19 @@ async function launch(args, stock) {
   }
   const mode = stock ? SAFE_MODE : await selectedInstallMode();
   const leanPrompt = stock ? null : await activeLeanPromptPath();
-  const launchArguments = stock
-    ? args
-    : buildLaunchArguments(args, leanPrompt, mode);
+  const portable = !stock && process.env.CODEX_ZERO_PORTABLE_ROOT;
+  let launchArguments = args;
+  if (portable) launchArguments = buildPortableLaunchArguments(args, mode);
+  else if (!stock) launchArguments = buildLaunchArguments(args, leanPrompt, mode);
   if (!stock) await fs.mkdir(sqliteRoot(), { recursive: true });
+  const env = buildLaunchEnvironment({ optimized: !stock });
+  if (portable && leanPrompt) {
+    env.CODEX_ZERO_RUNTIME_OVERRIDES = "1";
+    env.CODEX_ZERO_INSTRUCTIONS_FILE = leanPrompt;
+  }
   const child = spawn(executable, launchArguments, {
     stdio: "inherit",
-    env: buildLaunchEnvironment({ optimized: !stock })
+    env
   });
   const exitCode = await new Promise((resolve, reject) => {
     child.once("error", reject);
@@ -305,6 +327,18 @@ async function launch(args, stock) {
   });
   if (!stock && exitCode === 0) await maybeSuggestStar();
   process.exitCode = exitCode;
+}
+
+export function buildPortableLaunchArguments(args, mode = SAFE_MODE) {
+  const features = [
+    "codex_zero_compact_exec_output",
+    "codex_zero_lossless_terminal_codec",
+    "codex_zero_command_aware_projection",
+    "codex_zero_exact_duplicate_results",
+    "codex_zero_event_driven_wait"
+  ];
+  if (modeUsesScopedRuntime(mode)) features.push("code_mode", "code_mode_only", "codex_zero_scoped_runtime");
+  return [...features.flatMap(name => ["--enable", name]), ...args];
 }
 
 export function buildLaunchArguments(args, leanPrompt, mode = SAFE_MODE) {
@@ -356,9 +390,9 @@ async function promptMode(args) {
   if (!requested) {
     throw new Error('Mode must be "safe", "standard", "max-save", or "focused".');
   }
-  const metadataPath = path.join(codexZeroHome(), "install.json");
+  const metadataPath = installMetadataPath();
   const metadata = await readInstallMetadata();
-  if (!metadata) {
+  if (!metadata && !process.env.CODEX_ZERO_PORTABLE_ROOT) {
     throw new Error("CodexZero installation metadata is missing. Re-run the installer.");
   }
   if (modeUsesLeanPrompt(requested)) {
@@ -381,10 +415,14 @@ async function promptMode(args) {
   if (requested !== current) console.log("New Codex tasks will use this mode.");
 }
 
+function installMetadataPath() {
+  return path.join(codexZeroHome(), process.env.CODEX_ZERO_PORTABLE_ROOT ? "portable-mode.json" : "install.json");
+}
+
 async function readInstallMetadata() {
   try {
     return JSON.parse(
-      (await fs.readFile(path.join(codexZeroHome(), "install.json"), "utf8")).replace(/^\uFEFF/u, "")
+      (await fs.readFile(installMetadataPath(), "utf8")).replace(/^\uFEFF/u, "")
     );
   } catch {
     return null;
@@ -400,7 +438,7 @@ function normalizeMode(value) {
 }
 
 function bundledLeanPromptPath() {
-  return path.join(codexZeroHome(), "prompts", "codex-core-lean-v1.md");
+  return path.join(process.env.CODEX_ZERO_PORTABLE_ROOT || codexZeroHome(), "prompts", "codex-core-lean-v1.md");
 }
 
 async function activeLeanPromptPath() {
@@ -431,7 +469,7 @@ async function promptBenchmarkSummary() {
   }
   try {
     const manifest = JSON.parse(
-      (await fs.readFile(path.join(codexZeroHome(), "prompts", "manifest.json"), "utf8")).replace(/^\uFEFF/u, "")
+      (await fs.readFile(path.join(path.dirname(bundledLeanPromptPath()), "manifest.json"), "utf8")).replace(/^\uFEFF/u, "")
     );
     const reference = manifest.references.find(
       (item) => item.id === (manifest.primary_reference || "gpt-5.6-sol-instructions-snapshot-2026-07-24")
@@ -594,6 +632,7 @@ function help() {
     "codex-zero artifacts repair         Repair artifact permissions",
     "codex-zero stock [codex arguments]  Run the untouched stock CLI",
     "codex-zero savings [--json]         Show measured savings",
+    "codex-zero cache [status|on [minutes]|off]  Manage automatic refresh requests (uses tokens)",
     "codex-zero mode [MODE]              Show or select safe|standard|max-save|focused",
     "codex-zero monitor --start|--stop   Manage the savings monitor service",
     "codex-zero monitor --status         Show monitor service status",

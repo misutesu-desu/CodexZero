@@ -121,14 +121,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@1.99.1
       - name: Verify patch applies to its pinned Codex tag
         shell: bash
         run: |
-          git -c core.autocrlf=false clone --depth 1 --branch rust-v0.167.0 \
+          git -c core.autocrlf=false clone --depth 1 --branch rust-v0.177.4 \
             https://github.com/openai/codex.git upstream
-          git -C upstream apply --check ../patches/codex-rust-v0.167.0.patch
-          git -C upstream apply ../patches/codex-rust-v0.167.0.patch
+          test "$(git -C upstream rev-parse HEAD)" = "50c90d2e9294930c2a5ee77eb106498f1e2a096e"
+          git -C upstream apply --check ../patches/codex-rust-v0.177.4.patch
+          git -C upstream apply ../patches/codex-rust-v0.177.4.patch
       - name: Check patched core and focused regressions
         shell: bash
         env:
@@ -154,5 +155,5 @@ jobs:
           cargo test --locked --manifest-path "$manifest" -p codex-core configured_code_mode_only_overrides_a_direct_model_default
           cargo test --locked --manifest-path "$manifest" -p codex-core tool_mode_selector_overrides_feature_flags
           cargo test --locked --manifest-path "$manifest" -p codex-core config_schema_matches_fixture
-          cargo test --locked --manifest-path "$manifest" -p codex-app-server --lib codexzero_custom_provider_chats
+          cargo test --locked --manifest-path "$manifest" -p codex-app-server --lib config_manager_provider_tests
           cargo check --locked --manifest-path "$manifest" -p codex-cli

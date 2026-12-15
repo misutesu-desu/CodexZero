@@ -203,6 +203,7 @@ export async function readCacheSnapshot(id, home) {
     if (snapshot && persisted) {
       const persistedIsCurrent = !discovered || (persisted.lastObservedAt || 0) >= (snapshot.lastObservedAt || 0);
       snapshot = { ...snapshot, active: persisted.active, lastAttemptAt: persisted.lastAttemptAt,
+        context: persistedIsCurrent ? persisted.context : snapshot.context,
         error: persistedIsCurrent ? persisted.error ?? null : null };
       // A model selection or provider change can be newer than the rollout.
       if (persistedIsCurrent && persisted.model && persisted.model !== snapshot.model) {
@@ -252,6 +253,7 @@ export async function readCacheSnapshot(id, home) {
   }
   const override = settings.overrides?.[id] ?? null;
   return { settings: { enabled: settings.enabled, minutes: settings.minutes }, override,
+    context: snapshot?.context ?? null,
     keepWarmSupported: !snapshot?.model?.startsWith("custom/"),
     enabled: override ?? settings.enabled, warmth: warmth(snapshot),
     sessionStats,

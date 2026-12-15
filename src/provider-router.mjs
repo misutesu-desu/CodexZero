@@ -22,6 +22,18 @@ export function selectedModel(params = {}) {
   return params.collaborationMode?.settings?.model ?? params.model;
 }
 
+export function requireSameProvider(saved, model, providerId, source = {}) {
+  const custom = model?.startsWith(MODEL_PREFIX);
+  const wasCustom = saved?.modelProvider === PROVIDER_ID;
+  if (!wasCustom && !custom && providerId !== PROVIDER_ID) return;
+  if (!saved?.modelProvider || source.history != null ||
+      (source.path != null && source.path !== saved.path) || wasCustom !== !!custom ||
+      (providerId && providerId !== saved.modelProvider) ||
+      (wasCustom && saved.model !== model)) {
+    throw new Error("Choose New Chat to confirm a provider change. This chat and its history will stay with the original provider.");
+  }
+}
+
 export function findProvider(providers, model) {
   if (!model?.startsWith(MODEL_PREFIX)) return null;
   const provider = providers.find(p => `${MODEL_PREFIX}${p.id}` === model && p.enabled);

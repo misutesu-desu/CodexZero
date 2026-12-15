@@ -50,6 +50,7 @@ export const STUBBED_COMPONENTS = new Set([
   "CodexHomeAnnouncements",
   "EnterpriseMigrationAnnouncement",
   "GetPlusHeaderButton",
+  "DesktopGetProHeaderButton",
   "HomeComposerAnnouncementCandidates",
   "HomeComposerAnnouncements",
   "MemoryExpansionAnnouncementHost",
@@ -293,7 +294,15 @@ export function stubComponentChunk(source) {
   const modules = chunkModules(source);
   if (modules == null) return null;
   let result = source;
-  for (const { body, exports, require, names } of modules.reverse()) {
+  for (const { body, end, exports, require, names } of modules.reverse()) {
+    if (names.includes("GetPlusHeaderButton") && names.includes("X")) {
+      const index = source.indexOf("GetPlusHeaderButton:function(", body);
+      const start = source.indexOf("{", index);
+      const close = skip(source, start + 1, "}");
+      if (index < body || close <= start || close >= end) throw new Error("Unknown header button export");
+      result = result.slice(0, start + 1) + "return null" + result.slice(close);
+      continue;
+    }
     if (names.length === 0 || !names.every(name => STUBBED_COMPONENTS.has(name))) continue;
     const stub = `const czNothing=e=>e?.children??null;${require}.d(${exports},{${names.map(name => `${name}:()=>czNothing`).join(",")}});return;`;
     result = result.slice(0, body) + stub + result.slice(body);
@@ -304,14 +313,19 @@ export function stubComponentChunk(source) {
 export async function leanChunkReplacements(archive) {
   const replacements = new Map();
   const found = new Set();
+  const retired = new Set(["DesktopGetProHeaderButton", "PaymentCelebrationAnimation", "PetCreationUpsellModal", "PopcornElectronDocumentPanel", "WorkModePetContent"]);
   async function walk(files, prefix) {
     for (const [name, entry] of Object.entries(files)) {
       const pathName = `${prefix}/${name}`;
       if (entry.files) await walk(entry.files, pathName);
-      else if (name.endsWith(".js") && entry.size <= 3000000) {
-        const stubbed = stubComponentChunk((await archive.read(pathName)).toString("utf8"));
+      else if (name.endsWith(".js")) {
+        const source = (await archive.read(pathName)).toString("utf8");
+        for (const component of retired) if (source.includes(component)) retired.delete(component);
+        if (entry.size > 3000000) continue;
+        const stubbed = stubComponentChunk(source);
         if (stubbed == null) continue;
         replacements.set(pathName, Buffer.from(stubbed));
+        if (/GetPlusHeaderButton:function\([^)]*\)\{return null\}/.test(stubbed)) found.add("GetPlusHeaderButton");
         for (const [, names] of stubbed.matchAll(/\.d\([\w$]+,\{([^}]*:\(\)=>czNothing)\}\);return;/g)) {
           for (const entry of names.split(",")) found.add(entry.split(":")[0]);
         }
@@ -319,7 +333,7 @@ export async function leanChunkReplacements(archive) {
     }
   }
   await walk(archive.header.files.webview.files.assets.files, "webview/assets");
-  const missing = [...STUBBED_COMPONENTS].filter(name => !found.has(name));
+  const missing = [...STUBBED_COMPONENTS].filter(name => !found.has(name) && !retired.has(name));
   if (missing.length > 0) throw new Error(`This Codex version needs an updated lean desktop patch: ${missing.join(", ")}`);
   return replacements;
 }

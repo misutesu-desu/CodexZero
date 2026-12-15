@@ -11,6 +11,8 @@
     "codex-zero": "./bin/codex-zero.mjs"
   },
   "scripts": {
+    "quality": "node scripts/compare-desktop.mjs",
+    "check:upstream": "node scripts/check-upstream.mjs",
     "test": "node --test test/*.test.mjs",
     "doctor": "node ./bin/codex-zero.mjs doctor",
     "savings": "node ./bin/codex-zero.mjs savings"

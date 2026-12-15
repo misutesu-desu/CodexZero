@@ -275,7 +275,7 @@ async function closeServer(server) {
   });
 }
 
-export async function verifyCoreCompatibility(core, { baseline, launcher, timeoutMs = 90_000, trace = () => {} } = {}) {
+export async function verifyCoreCompatibility(core, { baseline, launcher, timeoutMs = 90_000, trace = () => {}, outputProbe } = {}) {
   if (typeof core !== "string" || core.length === 0) throw new TypeError("A core executable path is required");
   if (baseline != null && (typeof baseline !== "string" || baseline.length === 0)) throw new TypeError("Baseline must be a core executable path");
   if (launcher != null && (typeof launcher !== "string" || launcher.length === 0)) throw new TypeError("Launcher must be an executable path");
@@ -328,7 +328,7 @@ export async function verifyCoreCompatibility(core, { baseline, launcher, timeou
           let message;
           if (!toolResult && commandTool) {
             message = { role: "assistant", content: null, tool_calls: [{ id: "call_smoke", type: "function",
-              function: { name: toolName, arguments: JSON.stringify(toolName === "shell_command" ? { command: "echo provider-smoke" } : { cmd: "echo provider-smoke", max_output_tokens: 100 }) } }] };
+              function: { name: toolName, arguments: JSON.stringify(toolName === "shell_command" ? { command: outputProbe ?? "echo provider-smoke" } : { cmd: outputProbe ?? "echo provider-smoke", max_output_tokens: outputProbe ? 8000 : 100 }) } }] };
           } else message = { role: "assistant", content: "CUSTOM_PROVIDER_OK" };
           res.writeHead(200, { "content-type": "application/json" });
           const longProbe = JSON.stringify(payload.messages).includes("LONG_CONTEXT_PROBE");
@@ -429,6 +429,7 @@ export async function verifyCoreCompatibility(core, { baseline, launcher, timeou
       assert.equal(requests.length, 2);
       const toolOutput = requests.at(-1).body.messages.filter(message => message.role === "tool")
         .map(message => message.content).join("\n");
+      if (outputProbe) return { toolName, toolOutput };
       assert.match(toolOutput, /(?:^|\r?\n)provider-smoke(?:\r?\n|$)/, "The sandboxed command must actually run");
       assert.ok(requests.every(request => request.body.reasoning_effort === "low"));
       assert.ok(requests.every(request => request.body.chat_template_kwargs.reasoning_effort === "low"));
@@ -453,13 +454,19 @@ export async function verifyCoreCompatibility(core, { baseline, launcher, timeou
       assert.ok(Math.abs(customCost.cost.usd - .0000059) < 1e-12, "Reported cache tokens reach configured cost accounting");
 
       client.notifications.length = 0;
-      await client.rpc("turn/start", { threadId: candidateThreadId, model: "gpt-5.5", input: [{ type: "text", text: "Use the normal route", text_elements: [] }] });
+      await assert.rejects(client.rpc("turn/start", { threadId: candidateThreadId, model: "gpt-5.5", input: [{ type: "text", text: "Private draft", text_elements: [] }] }), /New Chat/);
+      assert.equal(requests.length, 2);
+      const stock = await client.rpc("thread/start", { model: "gpt-5.5", cwd: root, approvalPolicy: "never", sandbox: "read-only" });
+      const stockThreadId = stock.thread.id;
+      assert.notEqual(stockThreadId, candidateThreadId);
+      await client.rpc("turn/start", { threadId: stockThreadId, model: "gpt-5.5", input: [{ type: "text", text: "Use the normal route", text_elements: [] }] });
       let completeTurn = await waitForTurn(client, 20_000, controller.signal);
       assert.equal(completeTurn.params.turn.status, "completed", JSON.stringify(completeTurn));
       assert.equal(requests.at(-1).url, "/v1/responses");
       assert.equal(requests.at(-1).body.model, "gpt-5.5");
+      assert.doesNotMatch(JSON.stringify(requests.at(-1).body), /Private draft|CUSTOM_PROVIDER_OK|provider-smoke/);
       assert.notEqual(requests.at(-1).auth, "Bearer mock-only-key");
-      const costFile = path.join(providerHome, "context-cache", `${candidateThreadId}.json`);
+      const costFile = path.join(providerHome, "context-cache", `${stockThreadId}.json`);
       let costSnapshot;
       const costDeadline = Date.now() + 7_000;
       while (Date.now() < costDeadline) {
@@ -468,7 +475,7 @@ export async function verifyCoreCompatibility(core, { baseline, launcher, timeou
         if (costSnapshot?.model === "gpt-5.5" && costSnapshot.cost.usd > 0) break;
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      assert.equal(costSnapshot?.model, "gpt-5.5", "Cache tracking follows actual provider switches");
+      assert.equal(costSnapshot?.model, "gpt-5.5", "Cache tracking stays with the new thread");
       assert.ok(costSnapshot.cost.usd > 0, "Real core rollout usage reaches the API equivalent tracker");
       assert.equal(requests.length, 3, "Disabled keep warm sends no extra model requests");
 

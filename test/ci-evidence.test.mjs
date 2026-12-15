@@ -57,7 +57,7 @@ test('core input, pinned toolchain, regression and build changes require full ve
   for (const file of ['patches/core.patch', 'config/compatibility.json', 'fixtures/core.json', '.cargo/config.toml', 'codex-rs/core/src/lib.rs', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/core-upstream.json', 'scripts/build-provider-local.ps1', 'test/browser-discovery-patch.test.mjs', 'test/provider-glm-core.test.mjs', 'test/upstream-pin.test.mjs', '.github/workflows/new-core.yml']) {
     assert.equal(await evidence({ changed: [file] }), 'true', file);
   }
-  assert.equal(await evidence({ previous: baseline.replace('1.95.0', '1.94.0') }), 'true');
+  assert.equal(await evidence({ previous: baseline.replace('1.99.1', '1.95.0') }), 'true');
   assert.equal(await evidence({ previous: baseline.replace('cargo test --locked', 'cargo test') }), 'true');
   assert.equal(await evidence({ previous: baseline.replace('jobs:', 'env:\n  RUSTFLAGS: custom\njobs:') }), 'true');
   assert.equal(await evidence({ previousRelease: release.replace('cargo build --locked', 'cargo build') }), 'true');

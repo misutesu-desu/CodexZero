@@ -114,6 +114,7 @@ export class ConversationAccounting {
     if (this.total && Object.keys(total).every(k => total[k] === this.total[k])) return;
     const previous = this.total;
     this.total = total;
+    state.lastReadTokens = last.read;
     // Cache evidence is useful even when a missed event prevents exact billing.
     // Duplicate cumulative updates returned above must not extend warmth.
     if (last.input || last.output || last.read || last.write) {

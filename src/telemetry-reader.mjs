@@ -22,13 +22,14 @@ export class TelemetryReader {
     return operation;
   }
 
-  async #read({ final = false, onRecord } = {}) {
+  async #read({ final = false, onRecord, onReset } = {}) {
     let handle;
     try {
       handle = await fs.open(this.file, "r");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       this.#state = undefined;
+      onReset?.();
       return aggregateSavings([]);
     }
     try {
@@ -43,6 +44,7 @@ export class TelemetryReader {
         this.bytesRead += bytesRead;
         if (bytesRead !== anchor.length || !anchor.equals(previous.anchor)) previous = undefined;
       }
+      if (!previous) onReset?.();
       const state = previous ? {
         ...previous, summary: structuredClone(previous.summary)
       } : {

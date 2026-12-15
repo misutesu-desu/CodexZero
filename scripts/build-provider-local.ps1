@@ -1,4 +1,4 @@
-param([string]$OutputDirectory, [string]$DesktopBinary, [string]$DesktopPackage, [string]$CoreBinary)
+param([string]$OutputDirectory, [string]$DesktopBinary, [string]$DesktopPackage, [string]$CoreBinary, [switch]$EnhancedInterface)
 
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -50,7 +50,7 @@ New-Item -ItemType Directory -Path $destination | Out-Null
 foreach ($folder in @('src', 'bin')) {
     Copy-Item -LiteralPath (Join-Path $source $folder) -Destination $destination -Recurse
 }
-foreach ($folder in @('config', 'prompts', 'dist')) {
+foreach ($folder in @('config', 'prompts', 'dist', 'patches')) {
     if (Test-Path -LiteralPath (Join-Path $source $folder)) {
         Copy-Item -LiteralPath (Join-Path $source $folder) -Destination $destination -Recurse
     }
@@ -58,6 +58,7 @@ foreach ($folder in @('config', 'prompts', 'dist')) {
 Copy-Item -LiteralPath (Join-Path $source 'scripts') -Destination $destination -Recurse
 New-Item -ItemType Directory -Path (Join-Path $destination 'assets'), (Join-Path $destination 'runtime') | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'assets\provider-settings.html') -Destination (Join-Path $destination 'assets')
+Copy-Item -Path (Join-Path $source 'assets\indicators-*.cjs') -Destination (Join-Path $destination 'assets')
 Copy-Item -LiteralPath (Join-Path $source 'assets\native-notification-routing.cjs') -Destination (Join-Path $destination 'assets')
 foreach ($asset in @('native-provider-settings.mjs', 'native-cache-ui.mjs', 'model-pricing.mjs', 'native-provider-main.cjs', 'native-provider-preload.cjs', 'native-provider-identity.cjs', 'native-provider-environment.cjs', 'native-provider-updater.cjs', 'native-provider-update-release.cjs', 'native-sidebar-appearance-main.cjs', 'native-sidebar-identity.mjs', 'native-sidebar-threads.cjs', 'sidebar-performance.mjs', 'transcript-retention.mjs', 'codexzero.png', 'codexzero.ico')) {
     Copy-Item -LiteralPath (Join-Path $source "assets\$asset") -Destination (Join-Path $destination 'assets')
@@ -69,23 +70,26 @@ $builder = @'
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-const [root, desktopBinary, sourceCore] = process.argv.slice(2);
+const [root, desktopBinary, sourceCore, mode] = process.argv.slice(2);
 const { prepareProviderLauncher } = await import(pathToFileURL(path.join(root, 'src/provider-launcher.mjs')));
 const { buildNativeProviderApp } = await import(pathToFileURL(path.join(root, 'src/native-provider-build.mjs')));
 // Bundle the selected package runtime, not an inherited development override.
 delete process.env.CODEX_ZERO_PROVIDER_CORE;
 const { core, launcher } = await prepareProviderLauncher(desktopBinary, { home: root, sourceCore });
-const nativeDesktop = await buildNativeProviderApp(desktopBinary, root);
+const enhanced = mode === "True";
+const indicators = !enhanced && path.basename(core).toLowerCase() === "codex-zero-core.exe";
+const nativeDesktop = await buildNativeProviderApp(desktopBinary, root, { enhanced, indicators });
 await fs.writeFile(path.join(root, 'local-build.json'), JSON.stringify({
   builtAt: new Date().toISOString(), desktopBinary: nativeDesktop, installedDesktop: desktopBinary,
-  nativeSettings: true,
+  nativeSettings: enhanced,
+  indicators,
   core: path.relative(root, core), launcher: path.relative(root, launcher)
 }, null, 2));
 console.log(root);
 '@
 $builderPath = Join-Path $destination 'build-local.mjs'
 [System.IO.File]::WriteAllText($builderPath, $builder, [System.Text.UTF8Encoding]::new($false))
-& (Join-Path $destination 'runtime\node.exe') $builderPath $destination $desktopBinary $CoreBinary
+& (Join-Path $destination 'runtime\node.exe') $builderPath $destination $desktopBinary $CoreBinary $EnhancedInterface.IsPresent.ToString()
 if ($LASTEXITCODE -ne 0) { throw 'Local runtime build failed.' }
 & (Join-Path $PSScriptRoot 'build-codexzero-launcher.ps1') -BuildRoot $destination
 if ($LASTEXITCODE -ne 0) { throw 'Desktop launcher build failed.' }
@@ -96,24 +100,33 @@ $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
 $manifest.desktopBinary = 'desktop\' + [IO.Path]::GetFileName($DesktopBinary)
 $manifest.PSObject.Properties.Remove('installedDesktop')
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+if ([IO.Path]::GetFileName($manifest.core) -eq 'codex-zero-core.exe') {
+    $cli = '@echo off' + "`r`n" + '"%~dp0runtime\node.exe" "%~dp0bin\local-provider-app.mjs" cli %*' + "`r`n"
+    [IO.File]::WriteAllText((Join-Path $destination 'codex-zero.cmd'), $cli, [System.Text.Encoding]::ASCII)
+}
 foreach ($item in @(
     @{ Name = 'Start Codex.cmd'; Mode = 'desktop' }
+    @{ Name = 'Show indicators.cmd'; Mode = 'indicators' }
+    @{ Name = 'Custom models.cmd'; Mode = 'settings' }
 )) {
     $command = "@echo off`r`ncd /d `"%~dp0`"`r`n`"%~dp0runtime\node.exe`" `"%~dp0bin\local-provider-app.mjs`" $($item.Mode)`r`nif errorlevel 1 pause`r`n"
     [System.IO.File]::WriteAllText((Join-Path $destination $item.Name), $command, [System.Text.Encoding]::ASCII)
 }
 $instructions = @'
-CODEX CUSTOM MODELS
+CODEXZERO
 
 1. Open CodexZero.exe.
-2. Open Settings, then Agent, then Custom models.
-3. Add your model and API key, then save.
+2. Open Show indicators.cmd for a separate live cache and cost view.
+3. Open Custom models.cmd to configure providers locally. Choose New Chat to switch providers.
 
 Keep this build folder in its current location.
 Your regular Codex shortcut still starts the regular app.
 No Codex login or subscription configuration is changed by this build.
 '@
 [System.IO.File]::WriteAllText((Join-Path $destination 'START HERE.txt'), $instructions)
+if ($manifest.indicators) {
+    Add-Content -LiteralPath (Join-Path $destination 'START HERE.txt') -Value "`nSettings > CodexZero (Ctrl+Alt+Shift+Z) controls usage indicators and AutoCompact."
+}
 Remove-BuildStaging $staging
 Remove-BuildStaging $coreStaging
 Write-Output "Local test build ready: $destination"

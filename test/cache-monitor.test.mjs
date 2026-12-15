@@ -648,3 +648,27 @@ test("closing a monitor with a warming turn leaves no unhandled promise", async 
   process.off("unhandledRejection", onUnhandled);
   assert.deepEqual(unhandled, []);
 });
+
+test("smart cache skips cold reads and performance mode avoids rewriting unchanged context", async t => {
+  const records = rolloutRecords();
+  records[2] = tokens(at(-29 * MINUTE), usage(2048, 0, 0, 20));
+  const { home, file } = await makeRollout(t, records);
+  await fs.writeFile(path.join(home, "indicators.json"), JSON.stringify({
+    visible: true, mode: "standard", percent: null, options: { smartCache: true, performance: true },
+  }));
+  await saveCacheSettings({ enabled: true, minutes: 60 }, home);
+  const { calls, rpc } = rpcRecorder("sample");
+  const monitor = new CacheMonitor({ home, rpc, enqueue: (_, work) => work(), isBusy: () => false, now: () => NOW });
+  t.after(() => monitor.close());
+  await quietRemember(monitor, { thread: { id: "sample", path: file }, modelProvider: "openai", model: "gpt-6-astra" });
+  monitor.select("sample", {}, "gpt-6-astra");
+  monitor.notify({ method: "thread/tokenUsage/updated", params: { threadId: "sample",
+    tokenUsage: { last: { totalTokens: 123 }, modelContextWindow: 1000 } } });
+  await monitor.tick();
+  const snapshot = path.join(cacheDirectory(home), "sample.json");
+  assert.deepEqual(JSON.parse(await fs.readFile(snapshot, "utf8")).context, { used: 123, limit: 1000 });
+  await fs.utimes(snapshot, 1000, 1000);
+  await monitor.tick();
+  assert.equal((await fs.stat(snapshot)).mtimeMs, 1000000);
+  assert.equal(calls.length, 0);
+});

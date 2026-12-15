@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { codexHome } from "./paths.mjs";
 import { verifyAppServer } from "./desktop-startup.mjs";
 
@@ -17,6 +18,24 @@ function columns(db, table, schema = "main") {
 }
 function complete(db) {
   return tables(db).has("codexzero_data_migrations") && !!db.prepare("SELECT 1 FROM codexzero_data_migrations WHERE id=?").get(revision);
+}
+
+async function readDesktopState(file, read) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const deadline = performance.now() + 8000;
+  for (let wait = 25; ; wait = Math.min(wait * 2, 400)) {
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      return read(db);
+    } catch (error) {
+      // A parallel core may still be recovering the WAL (SQLITE_BUSY_RECOVERY).
+      const code = error.errcode & 0xff;
+      if (error.code !== "ERR_SQLITE_ERROR" || (code !== 5 && code !== 6) ||
+          performance.now() >= deadline) throw error;
+    } finally { db?.close(); }
+    await delay(wait);
+  }
 }
 function copyRows(db, table, where = "") {
   if (!tables(db).has(table) || !tables(db, "original").has(table)) return;
@@ -88,11 +107,13 @@ export async function prepareDesktopState(core, environment) {
   const source = path.join(sourceRoot, "state_5.sqlite"), target = path.join(targetRoot, "state_5.sqlite");
   if (!await exists(source)) return;
   await fs.mkdir(targetRoot, { recursive: true });
-  const { DatabaseSync } = await import("node:sqlite");
   let ready = false;
   if (await exists(target)) {
-    const db = new DatabaseSync(target, { readOnly: true });
-    try { if (complete(db)) return; ready = tables(db).has("projects"); } finally { db.close(); }
+    const state = await readDesktopState(target, db => ({
+      complete: complete(db), ready: tables(db).has("projects")
+    }));
+    if (state.complete) return;
+    ready = state.ready;
   }
   // Let the selected core create its own schema, never transplant SQLx checksums.
   if (!ready) await verifyAppServer(core, environment, { timeoutMs: 30000 });
@@ -101,10 +122,8 @@ export async function prepareDesktopState(core, environment) {
     // History storage initializes lazily. Seed the index, then read an existing
     // chat to let this core initialize its own history schema without a new chat.
     await migrateDesktopDatabase(source, target, { markComplete: false });
-    const db = new DatabaseSync(target, { readOnly: true });
-    let thread;
-    try { thread = db.prepare("SELECT id FROM threads WHERE history_mode='paginated' ORDER BY updated_at DESC LIMIT 1").get(); }
-    finally { db.close(); }
+    const thread = await readDesktopState(target, db =>
+      db.prepare("SELECT id FROM threads WHERE history_mode='paginated' ORDER BY updated_at DESC LIMIT 1").get());
     if (thread) await verifyAppServer(core, environment, { timeoutMs: 30000,
       request: { method: "thread/turns/list", params: { threadId: thread.id, limit: 1, itemsView: "summary" } } });
     if (!await exists(targetHistory)) throw new Error("Desktop history storage was not initialized");

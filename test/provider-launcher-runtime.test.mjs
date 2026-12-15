@@ -47,3 +47,18 @@ test("Mac startup selects the bundled patched runtime without using an existing 
       : path.join(resources, "codex"));
   }
 });
+
+test("default Windows build preserves both desktop archives byte for byte", async t => {
+  const { buildNativeProviderApp } = await import("../src/native-provider-build.mjs");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cz-stock-desktop-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  await fs.mkdir(path.join(source, "resources"), { recursive: true });
+  const files = ["ChatGPT.exe", "resources/app.asar", "resources/webview.asar"];
+  for (const file of files) await fs.writeFile(path.join(source, file), file);
+  const exe = await buildNativeProviderApp(path.join(source, "ChatGPT.exe"), root);
+  for (const file of files) {
+    assert.equal(await fs.readFile(path.join(path.dirname(exe), file), "utf8"), file);
+    assert.equal(await fs.readFile(path.join(source, file), "utf8"), file);
+  }
+});

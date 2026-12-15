@@ -4,10 +4,21 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildLaunchArguments } from "../src/cli.mjs";
+import { buildLaunchArguments, buildPortableLaunchArguments } from "../src/cli.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const entrypoint = path.join(root, "bin", "codex-zero.mjs");
+
+test("portable CLI enables optimizations without installing a global profile", () => {
+  const args = ["exec", "show changes"];
+  const safe = buildPortableLaunchArguments(args);
+  assert.deepEqual(safe.slice(-2), args);
+  assert.equal(safe.includes("--profile"), false);
+  assert.equal(safe.filter(value => value === "--enable").length, 5);
+  assert.ok(safe.includes("codex_zero_exact_duplicate_results"));
+  assert.ok(!safe.includes("code_mode_only"));
+  assert.ok(buildPortableLaunchArguments(args, "focused").includes("codex_zero_scoped_runtime"));
+});
 
 test("mode switches without modifying prompt or global instruction files", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "codex-zero-mode-"));
@@ -214,4 +225,17 @@ test("upgrades preserve the user's existing optimization profile", async () => {
   const windows = await fs.readFile(path.join(root, "scripts", "install.ps1"), "utf8");
   assert.match(unix, /if \[ ! -e "\$CODEX_HOME\/codexzero\.config\.toml" \]; then\s+cp/u);
   assert.match(windows, /if \(!\(Test-Path -LiteralPath \$profilePath\)\) \{\s+Copy-Item/u);
+});
+
+test("portable cache refresh stays off until enabled and rejects invalid durations", async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "codex-zero-cache-cli-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const run = (...args) => spawnSync(process.execPath, [entrypoint, "cache", ...args], {
+    env: { ...process.env, CODEX_ZERO_HOME: home }, encoding: "utf8"
+  });
+  assert.match(run().stdout, /is off/);
+  assert.match(run("on", "12").stdout, /12 minutes/);
+  assert.notEqual(run("on", "0").status, 0);
+  assert.match(run("status").stdout, /12 minutes/);
+  assert.match(run("off").stdout, /is off/);
 });

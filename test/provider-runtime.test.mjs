@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { providerModel, customThreadParams, customTurnParams, findProvider } from "../src/provider-router.mjs";
+import { requireSameProvider, providerModel, customThreadParams, customTurnParams, findProvider } from "../src/provider-router.mjs";
 import { verifyCoreCompatibility } from "../src/core-compatibility.mjs";
 
 test("custom picker entries and routing do not replace subscription defaults", () => {
@@ -45,4 +45,18 @@ test("real Codex core can select a custom model and complete a tool round trip",
     launcher: process.env.CODEX_ZERO_TEST_LAUNCHER,
     trace: process.env.CI ? message => console.log(`Compatibility +${Date.now() - started}ms: ${message}`) : undefined,
   });
+});
+
+test("provider changes require a separate new chat", () => {
+  const stock = { modelProvider: "openai", model: "gpt-5.5" };
+  const custom = { modelProvider: "codexzero_custom", model: "custom/one" };
+  assert.doesNotThrow(() => requireSameProvider(stock, "gpt-6.2"));
+  assert.doesNotThrow(() => requireSameProvider(custom, "custom/one"));
+  assert.throws(() => requireSameProvider(stock, "custom/one"), /New Chat/);
+  assert.throws(() => requireSameProvider(custom, "gpt-5.5"), /New Chat/);
+  assert.throws(() => requireSameProvider(custom, "custom/two"), /New Chat/);
+  assert.throws(() => requireSameProvider(undefined, "custom/one"), /New Chat/);
+  assert.throws(() => requireSameProvider(custom, custom.model, null, { history: [] }), /New Chat/);
+  assert.throws(() => requireSameProvider(custom, custom.model, null, { path: "another.jsonl" }), /New Chat/);
+  assert.doesNotThrow(() => requireSameProvider({ ...custom, path: "one.jsonl" }, custom.model, null, { path: "one.jsonl" }));
 });

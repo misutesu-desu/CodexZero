@@ -45,6 +45,28 @@ function rows(file, query) {
  try { return db.prepare(query).all().map(row => ({...row})); } finally { db.close(); }
 }
 
+test('parallel startup waits for a temporary desktop database lock without repeating migration', async t => {
+ const { root, source, target } = await fixture(t);
+ const folder = path.join(root, 'desktop');
+ await fs.mkdir(folder);
+ const file = path.join(folder, 'state_5.sqlite');
+ await fs.rename(source, path.join(root, 'state_5.sqlite'));
+ await fs.rename(target, file);
+ await migrateDesktopDatabase(path.join(root, 'state_5.sqlite'),file);
+ const owner = new DatabaseSync(file);
+ owner.exec('BEGIN EXCLUSIVE');
+ const release = setTimeout(() => owner.exec('ROLLBACK'), 250);
+ try {
+   const environment = { CODEX_HOME:root, CODEX_SQLITE_HOME:folder };
+   await Promise.all([prepareDesktopState('unused',environment), prepareDesktopState('unused',environment)]);
+   assert.equal(owner.isTransaction,false);
+   assert.equal((await fs.readdir(path.join(folder,'migration-backups'))).length,1);
+ } finally {
+   clearTimeout(release);
+   owner.close();
+ }
+});
+
 test('logical repair preserves existing edits, roots and mapped mobile identities and leaves source unchanged', async t => {
  const { source,target } = await fixture(t);
  sql(source, `UPDATE _sqlx_migrations SET checksum='source-schema';

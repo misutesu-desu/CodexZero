@@ -1,203 +1,82 @@
-<div align="center">
+# CodexZero for Windows
 
-<img src="assets/readme/hero.svg" alt="CodexZero — the Codex you know, but slimmer. Same quality, less wasted tokens, more usage limits and more perks. Up to 20% savings, measured on DeepSWE and Terminal-Bench." width="900">
+This fork of [Retro2512/CodexZero](https://github.com/Retro2512/CodexZero) keeps the standard Codex desktop layout and adds optional usage indicators, project notes and local backups. Its patched core can shorten repetitive terminal output. In our [offline comparison](#tests), 250 repeated warnings and an error marker took 403 bytes instead of 4,122. Short and unique output stayed the same size.
 
-[![CI](https://github.com/Retro2512/CodexZero/actions/workflows/ci.yml/badge.svg)](https://github.com/Retro2512/CodexZero/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Retro2512/CodexZero?display_name=tag&color=00a240&labelColor=3a3d6b)](https://github.com/Retro2512/CodexZero/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-6f739c?labelColor=3a3d6b)](LICENSE)
+## Build on Windows x64
 
-**[Install](#install) &nbsp;·&nbsp; [The numbers](#the-numbers) &nbsp;·&nbsp; [What it adds](#what-it-adds) &nbsp;·&nbsp; [A lighter app](#a-lighter-faster-app) &nbsp;·&nbsp; [How it works](#how-it-works)**
-
-</div>
-
-<br>
-
-Codex reads back everything your commands print. Build logs, test runs, file dumps. A lot of that is the same line over and over, and you pay for every copy.
-
-**CodexZero cuts the repeats before Codex sees them.** Codex still gets the errors and anything new. It just doesn't read the same warning five times.
-
-Same model, same answers.
-
-<br>
-
-<img src="assets/readme/three-things.svg" alt="Fewer tokens: up to 20% fewer per run. Same quality: the same benchmark score, checked on Terminal-Bench and DeepSWE. More perks: better performance, live cost per chat, a self-warming cache." width="900">
-
-<br>
-
-## Install
-
-### Windows
+Use an x64 Developer PowerShell with Visual Studio 2022 Desktop development with C++, the Windows SDK, Git, Node.js 24 and rustup. Choose an output directory that does not exist yet.
 
 ```powershell
-irm https://raw.githubusercontent.com/Retro2512/CodexZero/main/scripts/bootstrap.ps1 | iex
+git clone https://github.com/misutesu-desu/CodexZero.git
+cd CodexZero
+rustup toolchain install 1.99.1 --profile minimal
+.\scripts\build-windows.ps1 -OutputDirectory "$PWD\work\CodexZero-Plus"
+.\work\CodexZero-Plus\CodexZero.exe
 ```
 
-That fetches the CodexZero installer, checks it, and runs it. You end up with the CodexZero app, a Desktop shortcut and a Start menu entry, and it opens itself when it's done. No admin rights, nothing to configure.
+The script verifies the pinned source, applies the patch, tests the codec and builds a development binary. It downloads the desktop package and runtime companions during assembly. Keep the output folder together. To check the source and patch without compiling, run `.\scripts\build-windows.ps1 -CheckOnly`.
 
-Your Codex chats, skills and settings are already in it. Nothing to import.
+## Use the desktop app
 
-<sub>Rather do it by hand? [Download <b>CodexZero-Setup-windows-x64.exe</b>](https://github.com/Retro2512/CodexZero/releases/latest/download/CodexZero-Setup-windows-x64.exe) and double-click it. Uninstall from Windows Settings like any other app.</sub>
+Quit any previous CodexZero instance from the system tray before launching the new build. CodexZero shares your Codex account and chat history through `CODEX_HOME` and keeps a separate desktop index and web profile.
 
-### macOS
+Open **Settings > CodexZero** or press **Ctrl+Alt+Shift+Z**. The usage panel starts hidden.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/Retro2512/CodexZero/main/scripts/bootstrap.sh | sh
+- **Usage** shows context use, cache hits, estimated cost and recent tool activity. Turn totals already include tool context.
+- **AutoCompact** uses the core default until you choose a percentage. The core checks active context at the end of a turn. At 73%, a 1,000,000-token effective window gives a 730,000-token threshold. Other core limits can trigger compaction earlier. To apply a change to an open chat, quit from the tray, restart and resume that chat.
+- **Smart AutoCompact** adds a checklist to local summaries. Server-managed summaries may ignore it.
+- **Smart Cache** limits background refresh for chats where you enabled it. Keeping a chat warm can consume tokens.
+- **Project notes** can be included in standard chats for the selected folder. **Backups** save tracked Git working files before supported turns. Export a checkpoint to a new directory and copy back the files you choose. Untracked files are excluded.
+
+Use `Custom models.cmd` to configure another provider. Start a new chat when switching providers. Previous messages stay in the original chat.
+
+Update checks run daily. Install updates manually. See the [desktop guide](docs/desktop-profile.md) for delta reads and cache settings, and [compatibility notes](docs/compatibility.md) for version details.
+
+## Tests
+
+Windows x64 results from December 15, 2026. The runtime run repeats selected tests with the packaged core available.
+
+| Check | Result |
+| --- | --- |
+| Node.js suite | 490 passed, 24 skipped, 0 failed |
+| Packaged runtime and desktop migration | 13 passed, including provider routing, tool calls, SQLite lock handling and rollback |
+| Rust codec | 12 passed |
+| Terminal output comparison | Reconstructed text matched in all four cases |
+
+The full Rust core library test build ran out of memory on the test machine. The codec results cover only the codec.
+
+### Terminal output sizes
+
+A scripted local provider ran the same commands through the bundled core (0.178.0-alpha.5) and the patched core (0.177.4). The table measures bytes in each tool response. Timing metadata can vary between runs.
+
+| Command output | Bundled bytes | Patched bytes | Reduction |
+| --- | ---: | ---: | ---: |
+| Short response | 113 | 113 | 0% |
+| 250 repeated warnings and an error marker | 4,122 | 403 | 90.2% |
+| 120 unique lines | 1,676 | 1,676 | 0% |
+| 150 warnings, Unicode text and exit code 2 | 2,527 | 437 | 82.7% |
+
+These cases check text reconstruction. They do not measure answer quality, account limits, total tokens or billing.
+
+### Reproduce the checks
+
+From the repository root after building, run the following in PowerShell. The comparison uses a local provider and needs no model account.
+
+```powershell
+npm test
+npm run quality -- work/CodexZero-Plus
+node scripts/verify-complete-desktop.mjs work/CodexZero-Plus
+
+$root = "$PWD\work\CodexZero-Plus"
+$m = Get-Content "$root\local-build.json" -Raw | ConvertFrom-Json
+$env:CODEX_ZERO_TEST_CORE = Join-Path $root $m.core
+$env:CODEXZERO_TEST_CORE = $env:CODEX_ZERO_TEST_CORE
+$env:CODEX_ZERO_TEST_LAUNCHER = Join-Path $root $m.launcher
+& "$root\runtime\node.exe" --test test/provider-runtime.test.mjs test/desktop-state-migration.test.mjs
 ```
 
-That fetches CodexZero, checks it, and sets up the CodexZero app in your Applications folder. It opens itself when it's done. No admin rights, nothing to configure.
+To rerun the codec tests, open the patched source directory printed by the build, enter `codex-rs` and run `cargo +1.99.1 test --locked -p codex-zero-codec`.
 
-Your Codex chats, skills and settings are already in it. Nothing to import.
+## License
 
-<sub>Rather have the terminal command? Replace `| sh` with `| CODEX_ZERO_INSTALL=cli sh`. Uninstall the app by dragging it to the Trash.</sub>
-
-<sub>[Windows script](scripts/bootstrap.ps1) · [macOS script](scripts/bootstrap.sh) · [All downloads](https://github.com/Retro2512/CodexZero/releases/latest)</sub>
-
-<br>
-
-## Three commands
-
-With the terminal install, CodexZero is a command:
-
-| | |
-|---|---|
-| `codex-zero run` | Codex, the lean way. This is the one you'll use. |
-| `codex-zero savings` | See what you saved on your own work. |
-| `codex-zero stock` | Run regular Codex. |
-
-With the app, open **CodexZero** from your Desktop, Start menu or Applications folder instead.
-
-<br>
-
-## The numbers
-
-<img src="assets/readme/bench-repeated.svg" alt="Token use versus stock Codex across every setup measured. CodexZero Standard 17.1% fewer and CodexZero Max Savings 13.7% fewer, both passing. Tura Balanced and Headroom used fewer tokens but failed. Codex + RTK, Ponytail, sqz, Codex + Caveman, Squeez, Context Mode and LeanCTX all used more, up to 159.8% more." width="900">
-
-Every tool we could get running, on the same workload, against stock Codex. Rows in red lost tasks.
-
-> **CodexZero Standard: 17.1% fewer tokens, every task passed.**
-> Nothing else cut tokens that far on Codex's own tool surface and kept the score.
-
-<details>
-<summary><b>The repeated run, and how we measured it</b></summary>
-
-<br>
-
-| Setup | Score | Total tokens | vs. stock Codex |
-|---|---:|---:|---:|
-| Codex | 29/36 | 26,580,391 | baseline |
-| CodexZero | 29/36 | 22,691,418 | **14.63% fewer** |
-
-12 tasks · 3 repetitions per setup
-
-- [Repeated benchmark report](reports/terminal-bench-2.1-replication/README.md)
-- [Full setup comparison](reports/complete-comparison-2026-07-28.md)
-- [How we measured it](docs/measurement.md)
-
-</details>
-
-<br>
-
-## What it adds
-
-<img src="assets/readme/extras.svg" alt="The Codex model picker: gpt-6-astra selected as Default and gpt-5-codex under CODEX, then claude-opus-5.5 marked Claude Code, glm-5.3-flash marked API and qwen3.8:27b marked Local under CUSTOM MODELS. Beside it, a ring showing the cache 68% warm, $0.43 spent this chat, and a Keep warm toggle." width="900">
-
-**Any model in the same dropdown.** Keep your Codex models and add Claude, Z.ai, or a model running on your own machine. Switch between turns.
-<br><sub>Settings → Agent → Custom models · [setup and supported APIs](docs/custom-models.md)</sub>
-
-**See what a chat costs while you're in it.** The ring shows live cost and how warm your cache is. Turn on *Keep warm* and it tops the cache up while you're idle.
-<br><sub>Settings → Agent → Context cache · [cache behaviour and pricing](docs/cache-research.md)</sub>
-
-**Every project gets its own color, and every chat an icon for what it's about.** They show up instantly, without using your model. Change any of them from the sidebar.
-
-**See what every chat is doing at a glance.** A running chat shows a spinner and how long it has been going. One waiting on you shows `[y/n]` for an approval or `>_` for a question, with how long it has waited. A failed one shows `err`.
-
-These live in the CodexZero app.
-
-<br>
-
-## A lighter, faster app
-
-**Everything that isn't coding is off.** Slides, docs, pets, screen history, Sites, extra plugins, analytics and promos are out. Codex, remote access, pairing and voice stay.
-
-**Want something back?** Work mode, ChatGPT chats and Dots each have a switch in Settings → Configuration → Optional features. They're off until you turn them on.
-
-<img src="assets/readme/performance.svg" alt="CodexZero 0.11.0 against the full Codex app. 2.8x faster back to a recent chat. Back to a recent chat 64% faster, biggest process memory 42% less, window restyle work 34% less, opening a new chat 26% faster, tokens 17% fewer, CPU use 16% less. Chats kept loaded 2.4x more, chats kept ready 2.7x more, kept ready 20x longer, background reporting off." width="900">
-
-These are our best results on one Windows PC. Slower computers and bigger sidebars have more to gain.
-
-The lighter app is on Windows for now.
-
-<br>
-
-## How it works
-
-<img src="assets/readme/how-it-works.svg" alt="The same warning printed five times at 12,400 tokens, collapsed into counted lines at 1,100 tokens, with the error kept" width="900">
-
-1. Your command runs like normal.
-2. The full output gets saved on your disk.
-3. Repeated lines get collapsed into a count.
-4. Codex reads the shorter version, or the original if that was already shorter.
-
-<br>
-
-## Settings and compatibility
-
-<details>
-<summary><b>Modes and extra commands</b></summary>
-
-<br>
-
-**Standard** is the default. Short instructions, Codex's normal tools.
-
-```text
-codex-zero mode standard
-```
-
-**Focused** batches independent tool calls. Good for tool-heavy work.
-
-```text
-codex-zero mode focused
-```
-
-`safe` uses regular Codex tools and instructions. `max-save` is another name for Standard.
-
-Pick a model for one run:
-
-```text
-codex-zero run --model gpt-6-astra
-```
-
-Run a batch of configured checks:
-
-```text
-codex-zero run-checks verify --summary
-```
-
-</details>
-
-<details>
-<summary><b>What it runs on</b></summary>
-
-<br>
-
-- **Windows x64** — the CodexZero app, installed per user, updates itself
-- **Intel Mac · Apple silicon Mac** — the CodexZero app on macOS 13 or later, updates itself, or the `codex-zero` command
-- Node.js 20+ if you're building from a source checkout
-
-Release packages include the runtime.
-
-On macOS, quit Codex completely before running `codex-zero desktop`.
-
-[Full compatibility notes](docs/compatibility.md)
-
-</details>
-
-<br>
-
-## More
-
-[Architecture](docs/architecture.md) &nbsp;·&nbsp; [Measurement](docs/measurement.md) &nbsp;·&nbsp; [Custom models](docs/custom-models.md) &nbsp;·&nbsp; [Cache research](docs/cache-research.md) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [Security](SECURITY.md) &nbsp;·&nbsp; [Uninstall](docs/rollback.md)
-
-<img src="assets/downloads/history.svg" alt="CodexZero total package download history" width="900">
-
-<br>
+[MIT](LICENSE). See the [upstream README](https://github.com/Retro2512/CodexZero/blob/main/README.md) for the original project's releases and benchmarks.
