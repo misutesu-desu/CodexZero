@@ -2,7 +2,17 @@
 
 This fork of [Retro2512/CodexZero](https://github.com/Retro2512/CodexZero) keeps the standard Codex desktop layout and adds optional usage indicators, project notes and local backups. Its patched core can shorten repetitive terminal output. In our [offline comparison](#tests), 250 repeated warnings and an error marker took 403 bytes instead of 4,122. Short and unique output stayed the same size.
 
-## Build on Windows x64
+## Download for Windows x64
+
+[Download CodexZero for Windows x64 (ZIP)](https://github.com/misutesu-desu/CodexZero/releases/download/v0.12.0-win.1/CodexZero-Windows-x64-v0.12.0-win.1.zip) · [Release notes and SHA-256 checksum](https://github.com/misutesu-desu/CodexZero/releases/tag/v0.12.0-win.1)
+
+1. Quit any running CodexZero instance from the system tray.
+2. Extract the entire ZIP into a new folder.
+3. Open the extracted `CodexZero` folder and run `CodexZero.exe`. Keep the other files alongside it.
+
+Press **Ctrl+Alt+Shift+Z** to open CodexZero settings. The portable build includes its own runtime.
+
+## Build from source on Windows x64
 
 Use an x64 Developer PowerShell with Visual Studio 2022 Desktop development with C++, the Windows SDK, Git, Node.js 24 and rustup. Choose an output directory that does not exist yet.
 
